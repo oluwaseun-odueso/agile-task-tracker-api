@@ -1,0 +1,207 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+
+Description: >
+  Agile Task Tracker API — Serverless REST API built with AWS Lambda,
+  API Gateway, and DynamoDB. Deployed via AWS SAM as Infrastructure as Code.
+
+# ---------------------------------------------------------------------------
+# Global settings applied to all Lambda functions unless overridden.
+# This avoids repeating common config on every function definition.
+# ---------------------------------------------------------------------------
+Globals:
+  Function:
+    Runtime: nodejs18.x
+    Timeout: 10
+    MemorySize: 256
+    Environment:
+      Variables:
+        TASKS_TABLE: !Ref TasksTable   # Injected at deploy time — no hardcoding
+        AWS_NODEJS_CONNECTION_REUSE_ENABLED: "1"  # Reuse HTTP connections to DynamoDB
+
+# ---------------------------------------------------------------------------
+# Parameters allow the same template to deploy to different environments
+# (dev, staging, prod) by passing different values at deploy time.
+# ---------------------------------------------------------------------------
+Parameters:
+  Environment:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+    Description: Deployment environment
+
+Resources:
+
+  # -------------------------------------------------------------------------
+  # DynamoDB Table — stores all task items
+  # BillingMode: PAY_PER_REQUEST means we pay per read/write, not for capacity.
+  # Perfect for a project where traffic is unpredictable or low-volume.
+  # -------------------------------------------------------------------------
+  TasksTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "TasksTable-${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: taskId
+          AttributeType: S       # S = String
+      KeySchema:
+        - AttributeName: taskId
+          KeyType: HASH          # taskId is the partition key — uniquely identifies each item
+
+  # -------------------------------------------------------------------------
+  # Shared IAM Role for all Lambda functions.
+  # Grants only the DynamoDB permissions each operation actually needs.
+  # Using a single role here for simplicity — in production, each function
+  # would have its own role with the minimum permissions it needs.
+  # -------------------------------------------------------------------------
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "TaskTrackerLambdaRole-${Environment}"
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        # Allows Lambda to write logs to CloudWatch — essential for observability
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: DynamoDBAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:PutItem
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Scan
+                Resource: !GetAtt TasksTable.Arn
+
+  # -------------------------------------------------------------------------
+  # API Gateway — single HTTP API that routes requests to the right Lambda.
+  # HttpApi (v2) is simpler and cheaper than RestApi (v1) for this use case.
+  # -------------------------------------------------------------------------
+  TaskTrackerApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref Environment
+      CorsConfiguration:
+        AllowOrigins:
+          - "*"
+        AllowHeaders:
+          - Content-Type
+        AllowMethods:
+          - GET
+          - POST
+          - PATCH
+          - DELETE
+          - OPTIONS
+
+  # -------------------------------------------------------------------------
+  # Lambda Functions — one per endpoint, following single-responsibility principle
+  # -------------------------------------------------------------------------
+
+  CreateTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "CreateTask-${Environment}"
+      CodeUri: ./
+      Handler: src/handlers/createTask.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Description: Creates a new task in the task tracker
+      Events:
+        CreateTask:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TaskTrackerApi
+            Path: /tasks
+            Method: POST
+
+  GetTasksFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "GetTasks-${Environment}"
+      CodeUri: ./
+      Handler: src/handlers/getTasks.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Description: Retrieves all tasks, with optional filters
+      Events:
+        GetTasks:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TaskTrackerApi
+            Path: /tasks
+            Method: GET
+
+  GetTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "GetTask-${Environment}"
+      CodeUri: ./
+      Handler: src/handlers/getTask.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Description: Retrieves a single task by ID
+      Events:
+        GetTask:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TaskTrackerApi
+            Path: /tasks/{id}
+            Method: GET
+
+  UpdateTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "UpdateTask-${Environment}"
+      CodeUri: ./
+      Handler: src/handlers/updateTask.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Description: Partially updates an existing task
+      Events:
+        UpdateTask:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TaskTrackerApi
+            Path: /tasks/{id}
+            Method: PATCH
+
+  DeleteTaskFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "DeleteTask-${Environment}"
+      CodeUri: ./
+      Handler: src/handlers/deleteTask.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Description: Deletes a task by ID
+      Events:
+        DeleteTask:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref TaskTrackerApi
+            Path: /tasks/{id}
+            Method: DELETE
+
+# ---------------------------------------------------------------------------
+# Outputs — values printed after a successful deployment.
+# The API URL is what you'll use to test your endpoints.
+# ---------------------------------------------------------------------------
+Outputs:
+  ApiUrl:
+    Description: "Base URL for the Task Tracker API"
+    Value: !Sub "https://${TaskTrackerApi}.execute-api.${AWS::Region}.amazonaws.com/${Environment}"
+    Export:
+      Name: !Sub "TaskTrackerApiUrl-${Environment}"
+
+  TasksTableName:
+    Description: "DynamoDB table name"
+    Value: !Ref TasksTable
+
+  TasksTableArn:
+    Description: "DynamoDB table ARN"
+    Value: !GetAtt TasksTable.Arn

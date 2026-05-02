@@ -1,0 +1,101 @@
+# buildspec.yml
+# Instructions for AWS CodeBuild — the build server in our CI/CD pipeline.
+# CodeBuild reads this file to know how to install, test, and package the app.
+# This file is the bridge between your source code and a deployed Lambda function.
+
+version: 0.2
+
+phases:
+
+  # ---------------------------------------------------------------------------
+  # INSTALL phase — set up the environment
+  # CodeBuild runs on a fresh container each time, so we install everything needed.
+  # ---------------------------------------------------------------------------
+  install:
+    runtime-versions:
+      nodejs: 18
+    commands:
+      - echo "=== Installing dependencies ==="
+      - npm ci
+      # npm ci is preferred over npm install in CI environments:
+      # - It installs exactly what's in package-lock.json (reproducible builds)
+      # - It fails if package-lock.json is out of sync with package.json
+      # - It's faster because it skips certain checks npm install does
+
+  # ---------------------------------------------------------------------------
+  # PRE_BUILD phase — run checks before building
+  # If tests fail here, the pipeline stops and the deployment never happens.
+  # This is the safety gate that protects production from broken code.
+  # ---------------------------------------------------------------------------
+  pre_build:
+    commands:
+      - echo "=== Running unit tests ==="
+      - npm test
+      # If any test fails, CodeBuild exits with a non-zero code,
+      # which marks this build as FAILED and halts the pipeline.
+      # The Lambda will NOT be deployed — broken code stays out of production.
+
+  # ---------------------------------------------------------------------------
+  # BUILD phase — package the application using AWS SAM
+  # sam build compiles the SAM template and prepares the deployment artifact.
+  # ---------------------------------------------------------------------------
+  build:
+    commands:
+      - echo "=== Building application with SAM ==="
+      - sam build
+      # sam build:
+      # - Reads template.yaml
+      # - Resolves all function CodeUri paths
+      # - Installs production dependencies per function
+      # - Outputs a build-ready package in the .aws-sam/build directory
+
+      - echo "=== Packaging SAM application ==="
+      - >
+        sam package
+        --s3-bucket $S3_BUCKET
+        --output-template-file packaged-template.yaml
+        --region $AWS_DEFAULT_REGION
+      # sam package:
+      # - Uploads the Lambda deployment zips to S3
+      # - Replaces local CodeUri paths in template.yaml with S3 URLs
+      # - Writes the result to packaged-template.yaml for the deploy step
+
+  # ---------------------------------------------------------------------------
+  # POST_BUILD phase — deploy the packaged application
+  # This only runs if the build phase succeeded.
+  # ---------------------------------------------------------------------------
+  post_build:
+    commands:
+      - echo "=== Deploying to AWS ==="
+      - >
+        sam deploy
+        --template-file packaged-template.yaml
+        --stack-name task-tracker-api-$ENVIRONMENT
+        --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM
+        --parameter-overrides Environment=$ENVIRONMENT
+        --region $AWS_DEFAULT_REGION
+        --no-fail-on-empty-changeset
+      # sam deploy:
+      # - Creates or updates a CloudFormation stack
+      # - CAPABILITY_IAM allows the template to create IAM roles
+      # - --no-fail-on-empty-changeset prevents failure when nothing changed
+      # - Environment variable substitution lets us target dev/staging/prod
+
+      - echo "=== Deployment complete ==="
+
+# ---------------------------------------------------------------------------
+# ARTIFACTS — files to pass to downstream pipeline stages.
+# The packaged template is preserved so it can be inspected or reused.
+# ---------------------------------------------------------------------------
+artifacts:
+  files:
+    - packaged-template.yaml
+    - template.yaml
+
+# ---------------------------------------------------------------------------
+# CACHE — speeds up future builds by caching node_modules.
+# CodeBuild restores this cache at the start of the install phase.
+# ---------------------------------------------------------------------------
+cache:
+  paths:
+    - node_modules/**/*
