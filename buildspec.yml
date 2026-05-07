@@ -6,7 +6,6 @@
 version: 0.2
 
 phases:
-
   # ---------------------------------------------------------------------------
   # INSTALL phase — set up the environment
   # CodeBuild runs on a fresh container each time, so we install everything needed.
@@ -64,24 +63,17 @@ phases:
   # POST_BUILD phase — deploy the packaged application
   # This only runs if the build phase succeeded.
   # ---------------------------------------------------------------------------
-  post_build:
-    commands:
-      - echo "=== Deploying to AWS ==="
-      - >
-        sam deploy
-        --template-file packaged-template.yaml
-        --stack-name task-tracker-api-$ENVIRONMENT
-        --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM
-        --parameter-overrides Environment=$ENVIRONMENT
-        --region $AWS_DEFAULT_REGION
-        --no-fail-on-empty-changeset
-      # sam deploy:
-      # - Creates or updates a CloudFormation stack
-      # - CAPABILITY_IAM allows the template to create IAM roles
-      # - --no-fail-on-empty-changeset prevents failure when nothing changed
-      # - Environment variable substitution lets us target dev/staging/prod
-
-      - echo "=== Deployment complete ==="
+post_build:
+  commands:
+    - echo "=== Deploying to AWS ==="
+    - sam deploy
+      --template-file packaged-template.yaml
+      --stack-name task-tracker-api-dev
+      --capabilities CAPABILITY_IAM CAPABILITY_NAMED_IAM
+      --region $AWS_DEFAULT_REGION
+      --no-fail-on-empty-changeset
+      --parameter-overrides "Environment=dev LabRoleArn=arn:aws:iam::416394563410:role/LabRole"
+    - echo "=== Deployment complete ==="
 
 # ---------------------------------------------------------------------------
 # ARTIFACTS — files to pass to downstream pipeline stages.
